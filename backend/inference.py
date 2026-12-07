@@ -10,6 +10,7 @@ from PIL import Image, UnidentifiedImageError
 from torch.nn import functional as F
 from torchvision import transforms
 
+from .fundus_gate import FundusGate
 from .model import RetinaFusion
 
 # The indices must match the target column used by APTOS training.
@@ -59,6 +60,7 @@ def preprocess_image(
     contents: bytes,
     image_kind: ImageKind = "enhanced",
     device: torch.device | str = "cpu",
+    fundus_gate: FundusGate | None = None,
 ) -> torch.Tensor:
     """Decode the upload, enhance raw images, and apply evaluation normalization."""
     try:
@@ -73,6 +75,9 @@ def preprocess_image(
             rgb = image.convert("RGB")
     except (UnidentifiedImageError, OSError, SyntaxError, Image.DecompressionBombError) as exc:
         raise InvalidImage("The file must be a readable PNG or JPEG image.") from exc
+    # Validate the decoded pixels before the Ben Graham step or the DR model.
+    if fundus_gate is not None and not fundus_gate.accepts(rgb):
+        raise InvalidImage("Upload a valid fundus image.")
     # Explicit input type prevents enhancement from being applied twice.
     if image_kind == "raw":
         rgb = enhance_raw_image(rgb, device)
@@ -82,12 +87,13 @@ def preprocess_image(
 class Predictor:
     """Own the model and device for one FastAPI process."""
 
-    def __init__(self, checkpoint: Path, device_name: str):
+    def __init__(self, checkpoint: Path, device_name: str, fundus_checkpoint: Path):
         if not checkpoint.is_file():
             raise FileNotFoundError(f"Checkpoint not found: {checkpoint}")
         if device_name == "auto":
             device_name = "cuda" if torch.cuda.is_available() else "cpu"
         self.device = torch.device(device_name)
+        self.fundus_gate = FundusGate(fundus_checkpoint, self.device)
 
         # Notebook checkpoints are plain state dicts saved with torch.save.
         # Strict loading catches key or shape differences before accepting uploads.
@@ -99,7 +105,9 @@ class Predictor:
     @torch.inference_mode()
     def predict(self, contents: bytes, image_kind: ImageKind = "enhanced") -> dict:
         """Run one forward pass and return the winning grade plus all softmax scores."""
-        image_batch = preprocess_image(contents, image_kind, self.device).to(self.device)
+        image_batch = preprocess_image(
+            contents, image_kind, self.device, self.fundus_gate
+        ).to(self.device)
         scores = self.model(image_batch).softmax(dim=1)[0].cpu()
         if not torch.isfinite(scores).all():
             raise RuntimeError("The checkpoint produced non-finite scores.")

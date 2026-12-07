@@ -40,9 +40,12 @@ async def lifespan(app: FastAPI):
     checkpoint = Path(
         os.getenv("RETINA_CHECKPOINT", str(ROOT / "checkpoints" / "retinafusion_aptos_ce_best.pt"))
     ).expanduser()
+    fundus_checkpoint = Path(
+        os.getenv("FUNDUS_GATE_CHECKPOINT", str(ROOT / "checkpoints" / "fundus_gate.pt"))
+    ).expanduser()
     app.state.predictor = None
     try:
-        app.state.predictor = Predictor(checkpoint, os.getenv("RETINA_DEVICE", "auto"))
+        app.state.predictor = Predictor(checkpoint, os.getenv("RETINA_DEVICE", "auto"), fundus_checkpoint)
     except FileNotFoundError as exc:
         LOGGER.warning("%s", exc)
     except Exception:
